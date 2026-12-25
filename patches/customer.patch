@@ -1,0 +1,150 @@
+--- a/app/lyLink.sh
++++ b/app/lyLink.sh
+@@ -20,4 +20,9 @@
+ 
+ echo "WORKDIR=$WORKDIR"
++lydiag_mark() { :; }
++if [ "$WORKDIR" = /mnt/customer/app ] && [ -r "$WORKDIR/lydiag-common.sh" ]; then
++    . "$WORKDIR/lydiag-common.sh"
++    lydiag_init
++fi
+ 
+ mkdir -p /tmp/app
+@@ -71,4 +76,5 @@
+ 
+ echo " run rcpservice"
++lydiag_mark rcpservice_launch
+ 
+ 
+@@ -79,11 +85,32 @@
+ fi
+ 
++lydiag_mark update_launch
+ $WORKDIR/lyUpdate.sh $WORKDIR &
+ 
+ led_test.sh &
+ 
++lydiag_parallel=no
++if [ "$WORKDIR" = /mnt/customer/app ] && [ "$LY_BOOT_MODE" = normal ] && [ "$WIFI_MODULE" = 8821cs ] && [ -f /mnt/UDISK/lydiag_parallel_wifi ]; then
++    lydiag_parallel=yes
++    lydiag_mark wifi_parallel_enabled
++    lydiag_mark wifi_launch
++    $WORKDIR/lyLoadModule.sh $LY_BOOT_MODE &
++else
++    lydiag_mark wifi_legacy_enabled
++fi
++
+ trial=0
+ myFile="/tmp/lyrcpok"
+-while [ ! -f "$myFile" ] && [ $trial -le 20 ]
++lydiag_wait_limit=20
++lydiag_wait_mode=stock
++if [ "$WORKDIR" = /mnt/customer/app ] && [ "$LY_BOOT_MODE" = normal ] && [ -r /mnt/UDISK/lydiag_rcp_wait ]; then
++    read lydiag_wait_choice < /mnt/UDISK/lydiag_rcp_wait
++    case "$lydiag_wait_choice" in
++        3) lydiag_wait_limit=5; lydiag_wait_mode=short;;
++        5) lydiag_wait_limit=9; lydiag_wait_mode=medium;;
++    esac
++fi
++case "$lydiag_wait_mode" in short) lydiag_mark rcp_wait_short;; medium) lydiag_mark rcp_wait_medium;; *) lydiag_mark rcp_wait_stock;; esac
++while [ ! -f "$myFile" ] && [ $trial -le $lydiag_wait_limit ]
+ do 
+     sleep 0.5
+@@ -91,7 +118,17 @@
+ done
+ 
+-$WORKDIR/lyLoadModule.sh $LY_BOOT_MODE &
++lydiag_mark rcp_wait_complete
++if [ -f "$myFile" ]; then
++    lydiag_mark rcp_ready
++else
++    lydiag_mark rcp_wait_timeout
++fi
++if [ "$lydiag_parallel" != yes ]; then
++    lydiag_mark wifi_launch
++    $WORKDIR/lyLoadModule.sh $LY_BOOT_MODE &
++fi
+ 
+ echo " run lylinkapp"
++lydiag_mark linkapp_launch
+ nice -n -15 $WORKDIR/lylinkapp wifi=smartLinkBox iap=smartLinkBox rcp=smartLinkBox &
+ 
+--- a/app/lyLoadModule.sh
++++ b/app/lyLoadModule.sh
+@@ -19,7 +19,10 @@
+ 
+ # open wifi ap
++lydiag_mark() { :; }
++[ ! -r "$WORKDIR/lydiag-common.sh" ] || . "$WORKDIR/lydiag-common.sh"
+ 
+ 
+ echo "WIFI_MODULE=$WIFI_MODULE"
++lydiag_mark wifi_module_load_start
+ if [ "$WIFI_MODULE" == "8821cs" ];then
+ 	if [ -f /mnt/customer/modules/$WIFI_MODULE.ko ];then
+@@ -69,4 +72,5 @@
+ fi
+ 
++lydiag_mark wlan_detected
+ mkdir -p /var/wifi/misc
+ mkdir -p /var/run/hostapd/
+@@ -76,10 +80,13 @@
+ ifconfig wlan0 up
+ ifconfig wlan0 192.168.1.101 netmask 255.255.255.0
++lydiag_mark wlan_configured
+ sleep 1
+ cp $WIFIPATH/udhcpd-cp.conf /tmp/udhcpd-cp.conf
+ sed -i '/router/d' /tmp/udhcpd-cp.conf
++lydiag_mark dhcp_launch
+ logwrapper udhcpd /tmp/udhcpd-cp.conf
+ 
+ echo "run $WIFIPATH/hostapd"
++lydiag_mark hostapd_launch
+ logwrapper lyhostapd
+ 
+--- a/app/lyUpdate.sh
++++ b/app/lyUpdate.sh
+@@ -23,9 +23,37 @@
+ d3=/tmp/ota
+ d4=$d3/www
++lydiag_mark() { :; }
++[ ! -r "$WORKPATH/lydiag-common.sh" ] || . "$WORKPATH/lydiag-common.sh"
++lydiag_web() {
++    if [ -f "$d2/diag.html" ] && [ -f "$d2/cgi-bin/diag.cgi" ]; then
++        mkdir -p "$d4/cgi-bin"
++        ln -sf "$d2/diag.html" "$d4/diag.html"
++        cp -f "$d2/cgi-bin/diag.cgi" "$d4/cgi-bin/diag.cgi"
++        if [ -f "$d2/cgi-bin/call.cgi" ]; then
++            cp -f "$d2/cgi-bin/call.cgi" "$d4/cgi-bin/call.cgi"
++        fi
++        if [ -f "$d2/terminal.html" ] && [ -f "$d2/cgi-bin/terminal.cgi" ]; then
++            ln -sf "$d2/terminal.html" "$d4/terminal.html"
++            cp -f "$d2/cgi-bin/terminal.cgi" "$d4/cgi-bin/terminal.cgi"
++        fi
++        if [ -f "$d2/cgi-bin/tuning.cgi" ]; then
++            cp -f "$d2/cgi-bin/tuning.cgi" "$d4/cgi-bin/tuning.cgi"
++        fi
++        if [ -f "$d2/ota.html" ]; then
++            ln -sf "$d2/ota.html" "$d4/ota.html"
++        fi
++        mkdir -p "$d4/js"
++        for f in lydiag-terminal.js lydiag-ota-validator.js lydiag-ota.js; do
++            [ ! -f "$d2/js/$f" ] || ln -sf "$d2/js/$f" "$d4/js/$f"
++        done
++    fi
++}
+ 
+ if [ -f $d3/httpd.conf ]; then
+ 	killall httpd
+ 	echo -en "H:$d4\nE404:index.html\n" >  $d3/httpd.conf
++	lydiag_web
+ 	httpd -c $d3/httpd.conf
++	lydiag_mark web_ready
+ 	exit 0
+ fi
+@@ -60,3 +88,5 @@
+ done
+ 
++lydiag_web
+ httpd -c $d3/httpd.conf
++lydiag_mark web_ready

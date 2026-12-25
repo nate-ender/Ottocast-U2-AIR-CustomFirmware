@@ -1,0 +1,50 @@
+#!/bin/sh
+# Keyless bench console: one command, no persistent TTY or stdin.
+PATH=/mnt/customer/app:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+LC_ALL=C
+export LC_ALL
+umask 077
+base=/tmp/lydiag
+printf 'Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n'
+fail() { printf '[ERROR] %s\n' "$1"; exit 0; }
+. /mnt/customer/app/lydiag-peer.sh
+case "$REQUEST_METHOD" in
+ GET) printf 'LY1501 bench console v0.4.1\nPeer: %s; allowed: %s\n' "$peer_format" "$write_allowed"; exit 0;;
+ POST) ;;
+ *) fail 'GET or POST required';;
+esac
+# A non-simple MIME type makes cross-origin browser submissions preflight.
+case "$CONTENT_TYPE" in application/x-lydiag-command|application/x-lydiag-command\;*) ;; *) fail 'Invalid command content type';; esac
+case "$CONTENT_LENGTH" in ''|*[!0-9]*|????*) fail 'Invalid command length';; esac
+[ "$CONTENT_LENGTH" -ge 2 ] && [ "$CONTENT_LENGTH" -le 1025 ] || fail 'Command limit is 1024 bytes'
+IFS= read -r cmd || fail 'Command must end with a newline'
+[ "$((${#cmd}+1))" = "$CONTENT_LENGTH" ] || fail 'One command per request'
+[ -n "$cmd" ] || fail 'Empty command'
+if printf '%s' "$cmd" | grep -q '[[:cntrl:]]'; then fail 'Control characters are not accepted'; fi
+[ -d "$base" ] || mkdir -p "$base" || fail 'Diagnostics not ready'
+lock=$base/terminal.lock
+mkdir "$lock" 2>/dev/null || fail 'A command is already running; wait or power-cycle'
+tmp=$(mktemp "$base/terminal-output.XXXXXX") || { rmdir "$lock"; fail 'Cannot create temporary output'; }
+trap 'rm -f "$tmp"; rmdir "$lock" 2>/dev/null' EXIT
+trap 'exit 130' HUP INT TERM
+(
+    ulimit -f 128 2>/dev/null || :
+    exec /bin/sh -c "$cmd"
+) > "$tmp" 2>&1 </dev/null &
+child=$!
+trial=0
+while kill -0 "$child" 2>/dev/null && [ "$trial" -lt 80 ]; do
+    sleep 0.1
+    trial=$((trial + 1))
+done
+timed_out=false
+if kill -0 "$child" 2>/dev/null; then
+    timed_out=true
+    kill -TERM "$child" 2>/dev/null || :
+    sleep 0.2
+    kill -KILL "$child" 2>/dev/null || :
+fi
+wait "$child" 2>/dev/null; rc=$?
+dd if="$tmp" bs=32768 count=1 2>/dev/null
+printf '\n[exit %s; timeout=%s; output capped at 32 KiB]\n' "$rc" "$timed_out"

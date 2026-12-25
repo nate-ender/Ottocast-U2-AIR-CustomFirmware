@@ -1,0 +1,28 @@
+#!/bin/sh
+# Available through physical console or keyless bench web console.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+case "${1:-help}" in
+  help) echo 'LY1501 diagnostics 0.4.1'; echo 'lydiag status | boot | audio | call | call-log | startup-status | startup-parallel | startup-legacy | startup-reset | logs | follow | kernel | net | usb | storage | processes | terminal-status';;
+  status) echo '--- Version ---'; cat /mnt/customer/app/system.json; echo; echo '--- UART debug ---'; cat /tmp/lydiag/uart; echo '--- Uptime ---'; cat /proc/uptime; echo '--- Memory ---'; free; echo '--- Load ---'; cat /proc/loadavg; echo '--- Boot milestones ---'; cat /tmp/lydiag/boot.tsv;;
+  terminal-status) echo 'Keyless bench root console enabled at /terminal.html';;
+  boot) cat /tmp/lydiag/boot.tsv;;
+  call) /sbin/logcat -v threadtime -d | awk -f /mnt/customer/app/lydiag-call.awk;;
+  call-log) /sbin/logcat -v threadtime -d | grep -iE 'AudioPlayerCreate|phone call rate|ReceiveModesChanged|Telephony|bufferMs|latencyMs|Audio Latency Offset|underrun|overrun|Jitter Buffer Discard' | tail -n 150;;
+  startup-status) if [ -f /mnt/UDISK/lydiag_parallel_wifi ]; then echo 'Next boot: experimental parallel Wi-Fi'; else echo 'Next boot: legacy startup'; fi; if [ -r /mnt/UDISK/lydiag_rcp_wait ]; then printf 'Next boot wait: '; cat /mnt/UDISK/lydiag_rcp_wait; else echo 'Next boot wait: stock'; fi; grep -E 'wifi_.*_enabled|rcp_wait_(stock|medium|short)' /tmp/lydiag/boot.tsv;;
+  startup-reset) grep -q ' /mnt/UDISK ' /proc/mounts || { echo 'UDISK not mounted; no change' >&2; exit 1; }; rm -f /mnt/UDISK/lydiag_parallel_wifi /mnt/UDISK/lydiag_rcp_wait || exit 1; sync; echo 'Legacy startup and stock wait restored for next boot.';;
+  startup-parallel|startup-legacy)
+    # Only writable UDISK when explicitly selected through the physical console.
+    grep -q ' /mnt/UDISK ' /proc/mounts || { echo 'UDISK not mounted; no change' >&2; exit 1; }
+    if [ "$1" = startup-parallel ]; then touch /mnt/UDISK/lydiag_parallel_wifi || exit 1; else rm -f /mnt/UDISK/lydiag_parallel_wifi || exit 1; fi
+    sync; echo 'Startup profile saved. Power cycle to apply.';;
+  audio) /sbin/logcat -v threadtime -d | grep -iE 'audio|sample.?rate|sample.?size|pcm|aac|underrun|overrun|buffer' | tail -n 120;;
+  logs) /sbin/logcat -v threadtime -d | tail -n 250;;
+  follow) exec /sbin/logcat -v threadtime;;
+  kernel) dmesg | tail -n 150;;
+  net) ifconfig -a; [ ! -r /proc/net/wireless ] || cat /proc/net/wireless; cat /proc/net/dev /proc/net/snmp; cat /proc/net/route;;
+  usb) ls -l /sys/kernel/config/usb_gadget/; for f in /sys/kernel/config/usb_gadget/*/UDC; do [ ! -f "$f" ] || { echo "$f"; cat "$f"; }; done; lsusb;;
+  storage) cat /proc/mtd; df -h; mount;;
+  processes) ps;;
+  *) echo 'Unknown diagnostics command. Run lydiag help.' >&2; exit 2;;
+esac

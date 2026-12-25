@@ -1,0 +1,63 @@
+#!/bin/sh
+# HTTP/1.0-compatible CGI: always use the proven Content-Type-first response.
+# Keyless bench: no peer gate. Only enumerated settings may be written.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+LC_ALL=C
+export LC_ALL
+umask 077
+parallel=/mnt/UDISK/lydiag_parallel_wifi
+waitfile=/mnt/UDISK/lydiag_rcp_wait
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n'
+# Never emit CGI Status: or an extra HTTP status line. Logical failures are JSON.
+fail() { printf '{"ok":false,"error":"%s","write_allowed":%s,"peer_format":"%s"}\n' "$1" "$write_allowed" "$peer_format"; exit 0; }
+. /mnt/customer/app/lydiag-peer.sh
+case "$REQUEST_METHOD" in
+ GET) ;; # Read-only state is safe even when CGI peer information is absent.
+ POST)
+    case "$CONTENT_TYPE" in application/json|application/json\;*) ;; *) fail 'JSON content type required';; esac
+    case "$CONTENT_LENGTH" in ''|*[!0-9]*|???*) fail 'Invalid content length';; esac
+    [ "$CONTENT_LENGTH" -le 64 ] && [ "$CONTENT_LENGTH" -gt 0 ] || fail 'Invalid content length'
+    IFS= read -r body || fail 'Missing JSON line'
+    size=$((${#body}+1))
+    [ "$size" = "$CONTENT_LENGTH" ] || fail 'Invalid JSON line'
+    case "$body" in
+        '{"startup":"parallel"}'|'{"startup":"legacy"}'|'{"wait":"stock"}'|'{"wait":"5"}'|'{"wait":"3"}'|'{"reset":"1"}') ;;
+        *) fail 'Unsupported setting or value';;
+    esac
+    grep -q ' /mnt/UDISK ' /proc/mounts || fail 'UDISK not mounted'
+    case "$body" in
+        '{"startup":"parallel"}') touch "$parallel" || fail 'Could not save startup';;
+        '{"startup":"legacy"}') rm -f "$parallel" || fail 'Could not save startup';;
+        '{"wait":"stock"}') rm -f "$waitfile" || fail 'Could not save wait';;
+        '{"wait":"5"}'|'{"wait":"3"}')
+            case "$body" in '{"wait":"5"}') value=5;; *) value=3;; esac
+            tmp=$(mktemp /mnt/UDISK/lydiag-wait.XXXXXX) || fail 'Could not create setting'
+            printf '%s\n' "$value" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$waitfile" || { rm -f "$tmp"; fail 'Could not save wait'; };;
+        '{"reset":"1"}') rm -f "$parallel" "$waitfile" || fail 'Could not reset startup';;
+    esac
+    sync
+    ;;
+ *) fail 'GET or POST required';;
+esac
+next_start=legacy; [ ! -f "$parallel" ] || next_start=parallel
+next_wait=stock
+if [ -r "$waitfile" ]; then
+    read v < "$waitfile"
+    case "$v" in 3|5) next_wait=$v;; esac
+fi
+current_start=unknown; current_wait=unknown
+if [ -r /tmp/lydiag/boot.tsv ]; then
+    if grep -q 'wifi_parallel_enabled' /tmp/lydiag/boot.tsv; then current_start=parallel; elif grep -q 'wifi_legacy_enabled' /tmp/lydiag/boot.tsv; then current_start=legacy; fi
+    if grep -q 'rcp_wait_short' /tmp/lydiag/boot.tsv; then current_wait=3; elif grep -q 'rcp_wait_medium' /tmp/lydiag/boot.tsv; then current_wait=5; elif grep -q 'rcp_wait_stock' /tmp/lydiag/boot.tsv; then current_wait=stock; fi
+fi
+ready=false; [ ! -f /tmp/lyrcpok ] || ready=true
+usb=unavailable
+for f in /sys/class/udc/*/state; do
+    if [ -r "$f" ]; then
+        read usb < "$f"
+        case "$usb" in 'not attached'|attached|powered|reconnecting|unauthenticated|default|addressed|configured|suspended) ;; *) usb=unknown;; esac
+        break
+    fi
+done
+printf '{"ok":true,"next_startup":"%s","next_wait":"%s","current_startup":"%s","current_wait":"%s","rcp_ready_marker":%s,"usb_state":"%s","write_allowed":%s,"peer_format":"%s","peer":%s}\n' "$next_start" "$next_wait" "$current_start" "$current_wait" "$ready" "$usb" "$write_allowed" "$peer_format" "$peer_json"

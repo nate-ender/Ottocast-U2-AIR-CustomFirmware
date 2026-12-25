@@ -1,0 +1,7 @@
+* text=auto
+*.sh text eol=lf
+*.cgi text eol=lf
+*.awk text eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.patch text eol=lf
